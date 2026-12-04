@@ -12,11 +12,13 @@ local Toggles = {
     Speed = true, Fly = false, FlyLock = false, FlyWallHack = false, WallHack = false,
     ESP = false, Antenna = true, Aimbot = false, HeadshotOnly = false,
     AutoKill = false, AutoFarm = false, Giant = false, Invisible = false, 
-    ForceStay = false, AntiVoid = true, GodMode = true, InfJump = false, Fullbright = false
+    ForceStay = false, AntiVoid = true, GodMode = true, InfJump = false, Fullbright = false,
+    StealthSpeed = false, AutoEggSteal = false, AutoAll = false
 }
 
 local Values = {
-    Speed = 100, FlySpeed = 150, GiantSize = 10
+    Speed = 100, FlySpeed = 150, GiantSize = 10,
+    StealthSpeed = 32
 }
 
 -- ==================== UI ====================
@@ -194,6 +196,10 @@ end)
 -- ==================== গুরুত্বপূর্ণ ফাংশন ====================
 createToggle("Speed Hack", "Speed")
 createBox("Speed (Unlimited)", "Speed")
+createToggle("Stealth Speed", "StealthSpeed")
+createBox("Stealth Speed", "StealthSpeed")
+createToggle("Auto Egg Steal", "AutoEggSteal")
+createToggle("Auto All (Farm+Steal)", "AutoAll")
 createToggle("Fly", "Fly")
 createToggle("Lock Vertical (Fly)", "FlyLock")
 createToggle("Fly + WallHack", "FlyWallHack")
@@ -321,6 +327,83 @@ end)
 -- ==================== কোর লজিক (হুকমুক্ত, ক্র্যাশ-ফ্রি) ====================
 local bodyVel, gravityForce, speedBodyVel
 local jumpRequested = false
+local safeBaseCFrame = nil
+local isStealingEgg = false
+
+local function getTargetPart(obj)
+    if not obj then return nil end
+    if obj:IsA("BasePart") then return obj end
+    if obj:IsA("Model") then
+        return obj.PrimaryPart or obj:FindFirstChildWhichIsA("BasePart", true)
+    end
+    return nil
+end
+
+local function triggerInteract(obj, hrp)
+    local part = getTargetPart(obj)
+    if part and hrp then
+        pcall(function()
+            firetouchinterest(hrp, part, 0)
+            task.wait(0.04)
+            firetouchinterest(hrp, part, 1)
+        end)
+    end
+    local searchRoot = (obj and obj:IsA("Model")) and obj or (obj and obj.Parent)
+    local prompt = (obj and obj:FindFirstChildWhichIsA("ProximityPrompt", true)) or (searchRoot and searchRoot:FindFirstChildWhichIsA("ProximityPrompt", true))
+    if prompt and fireproximityprompt then
+        pcall(function() fireproximityprompt(prompt) end)
+    end
+    local clickDetector = (obj and obj:FindFirstChildWhichIsA("ClickDetector", true)) or (searchRoot and searchRoot:FindFirstChildWhichIsA("ClickDetector", true))
+    if clickDetector and fireclickdetector then
+        pcall(function() fireclickdetector(clickDetector) end)
+    end
+end
+
+local function findBestEgg()
+    local bestObj, bestPart, bestScore = nil, nil, -math.huge
+    for _, obj in ipairs(workspace:GetDescendants()) do
+        local n = string.lower(obj.Name)
+        if string.find(n, "egg") and not string.find(n, "pedestal") and not string.find(n, "stand") then
+            local part = getTargetPart(obj)
+            if part and part.Transparency < 1 then
+                local score = 0
+                if string.find(n, "mythic") or string.find(n, "secret") or string.find(n, "legend") or string.find(n, "god") or string.find(n, "gold") or string.find(n, "diamond") or string.find(n, "rainbow") then
+                    score = score + 100
+                elseif string.find(n, "rare") or string.find(n, "epic") then
+                    score = score + 50
+                end
+                local hrp = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+                if hrp then
+                    score = score - ((hrp.Position - part.Position).Magnitude * 0.1)
+                end
+                if score > bestScore then
+                    bestScore = score
+                    bestObj = obj
+                    bestPart = part
+                end
+            end
+        end
+    end
+    return bestObj, bestPart
+end
+
+local function stealthGlideTo(hrp, targetCFrame)
+    if not hrp or not hrp.Parent then return end
+    local spd = math.clamp(Values.StealthSpeed, 16, 48)
+    local stepDist = math.max(1.2, spd * 0.04)
+    while hrp and hrp.Parent and (Toggles.AutoEggSteal or Toggles.AutoAll) do
+        local delta = targetCFrame.Position - hrp.Position
+        local dist = delta.Magnitude
+        if dist <= 2.5 then
+            hrp.CFrame = targetCFrame
+            break
+        end
+        local moveStep = delta.Unit * math.min(stepDist, dist)
+        local nextPos = hrp.Position + moveStep
+        hrp.CFrame = CFrame.lookAt(nextPos, nextPos + Vector3.new(delta.X, 0, delta.Z))
+        task.wait(math.random(25, 45) / 1000)
+    end
+end
 
 UserInputService.JumpRequest:Connect(function()
     jumpRequested = true
@@ -338,6 +421,10 @@ RunService.RenderStepped:Connect(function()
         local hrp = char:FindFirstChild("HumanoidRootPart")
         if not hum or not hrp then return end
 
+        if not safeBaseCFrame and hrp.Position.Y > -20 then
+            safeBaseCFrame = hrp.CFrame
+        end
+
         if Toggles.Fullbright then
             Lighting.Brightness = 2
             Lighting.ClockTime = 12
@@ -346,13 +433,20 @@ RunService.RenderStepped:Connect(function()
         end
 
         if Toggles.GodMode and hum.Health < hum.MaxHealth then hum.Health = hum.MaxHealth end
-        if Toggles.AntiVoid and hrp.Position.Y < -50 then hrp.CFrame = CFrame.new(0, 50, 0) end
+        if Toggles.AntiVoid and hrp.Position.Y < -50 then hrp.CFrame = safeBaseCFrame or CFrame.new(0, 50, 0) end
 
         if Toggles.Giant then char:ScaleTo(Values.GiantSize) else char:ScaleTo(1) end
         if Toggles.Invisible then for _, v in pairs(char:GetDescendants()) do if v:IsA("BasePart") and v.Name ~= "HumanoidRootPart" then v.Transparency = 1 end end end
         if Toggles.WallHack then for _, part in pairs(char:GetDescendants()) do if part:IsA("BasePart") and part.CanCollide then part.CanCollide = false end end end
 
-        if Toggles.Speed and not Toggles.Fly then
+        if Toggles.StealthSpeed and not Toggles.Speed and not Toggles.Fly and not isStealingEgg then
+            local targetSpd = math.clamp(Values.StealthSpeed, 16, 48)
+            hum.WalkSpeed = targetSpd
+            if hum.MoveDirection.Magnitude > 0 then
+                local jitter = math.random(-5, 5) * 0.002
+                hrp.CFrame = hrp.CFrame + (hum.MoveDirection.Unit * (targetSpd * 0.016) * (1 + jitter))
+            end
+        elseif Toggles.Speed and not Toggles.Fly then
             hum.WalkSpeed = 16 
             if Values.Speed > 100 then
                 if not speedBodyVel or speedBodyVel.Parent ~= hrp then
@@ -403,6 +497,35 @@ RunService.RenderStepped:Connect(function()
             if gravityForce then gravityForce:Destroy() gravityForce = nil end
         end
     end)
+end)
+
+-- Auto Egg Steal লুপ (চুরি ও নিরাপদ বেজে ফেরত)
+task.spawn(function()
+    while task.wait(0.25) do
+        if Toggles.AutoEggSteal or Toggles.AutoAll then
+            pcall(function()
+                local char = LocalPlayer.Character
+                local hrp = char and char:FindFirstChild("HumanoidRootPart")
+                if not hrp then return end
+                if not safeBaseCFrame then safeBaseCFrame = hrp.CFrame end
+
+                local eggObj, eggPart = findBestEgg()
+                if eggPart then
+                    isStealingEgg = true
+                    stealthGlideTo(hrp, eggPart.CFrame + Vector3.new(0, 2, 0))
+                    triggerInteract(eggObj, hrp)
+                    task.wait(math.random(12, 24) / 100)
+                    triggerInteract(eggObj, hrp)
+                    if safeBaseCFrame then
+                        stealthGlideTo(hrp, safeBaseCFrame + Vector3.new(0, 2, 0))
+                    end
+                    isStealingEgg = false
+                end
+            end)
+        else
+            isStealingEgg = false
+        end
+    end
 end)
 
 -- ESP & Antenna (মেমরি সেফ)
@@ -478,14 +601,18 @@ task.spawn(function()
                     end
                 end
             end
-            if Toggles.AutoFarm then
+            if (Toggles.AutoFarm or Toggles.AutoAll) and not isStealingEgg then
                 local char = LocalPlayer.Character
                 if char and char:FindFirstChild("HumanoidRootPart") then
-                    for _, v in pairs(workspace:GetChildren()) do
-                        if v:IsA("BasePart") and (string.find(string.lower(v.Name), "coin") or string.find(string.lower(v.Name), "cash")) then
-                            pcall(function() firetouchinterest(char.HumanoidRootPart, v, 0); firetouchinterest(char.HumanoidRootPart, v, 1) end)
+                    for _, v in pairs(workspace:GetDescendants()) do
+                        if v:IsA("BasePart") then
+                            local lname = string.lower(v.Name)
+                            if string.find(lname, "coin") or string.find(lname, "cash") or string.find(lname, "gem") or string.find(lname, "money") or string.find(lname, "drop") or string.find(lname, "collect") then
+                                pcall(function() firetouchinterest(char.HumanoidRootPart, v, 0); firetouchinterest(char.HumanoidRootPart, v, 1) end)
+                            end
                         end
                     end
+                    task.wait(math.random(8, 18) / 100)
                 end
             end
         end)
